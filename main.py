@@ -1,196 +1,254 @@
 #!/usr/bin/env python3
-"""Entry program for "Deny Everything: The Cat on the Keyboard".
+"""Gate runner for "I Was Just Warming It", a one-image entry.
 
-The finished picture ships in this repository as ``cat.jpg``: a
-1024x1024 JPEG of a chubby orange tabby sitting squarely on top of
-a computer keyboard, caught in the act. One front paw is raised
-palm-out in a "wasn't me" gesture while the other paw stays planted
-on the keys and its tail rests on the big red ENTER key. Behind the
-cat, the glowing monitor is filled with the gibberish it just typed.
+The artwork itself is committed next to this script as ``cat.jpg``.
+It shows a round orange tabby planted squarely on a keyboard,
+staring at the viewer with wide, denying eyes. One front paw is
+lifted, palm out, in the universal "wasn't me" pose; the other paw
+is still pressing keys, the tail has landed on a big red ENTER
+key, and the monitor behind the cat glows with rows of fresh
+gibberish. There is no caption, because the alibi in the title is
+the whole joke and the picture already tells it.
 
-This program does three small, careful things:
+This script is deliberately small and dependency-free. Its job is
+only to move that committed picture to the place the gate reads,
+after proving the bytes really satisfy the gate:
 
-1. It reads ``cat.jpg`` from beside this file.
-2. It validates the bytes by walking the JPEG marker segments with
-   the standard library only, checking the start-of-image and
-   end-of-image markers, the frame dimensions, and the size cap.
-3. It copies the validated bytes unchanged to ``entry.png`` inside
-   the output directory named by ``MAKEFUN_OUTPUT_DIR`` (falling
-   back to ``/output``), creating that directory if it is missing
-   but never deleting or emptying it.
+* the file is a complete JPEG, opening with the start-of-image
+  marker and closing with the end-of-image marker;
+* the start-of-frame header inside it declares exactly
+  1024 by 1024 pixels;
+* the whole file fits under the one-mebibyte size cap.
 
-No image library is imported, so the entry runs identically in the
-grading sandbox and on a laptop, and the bytes the judge sees are
-exactly the picture committed to this repository.
+Validation walks the JPEG marker segments by hand using nothing
+but the standard library, so no imaging package has to exist in
+the grading sandbox. The validated bytes are then written
+unchanged -- byte for byte, no re-encoding -- to ``entry.png``
+inside ``$MAKEFUN_OUTPUT_DIR`` (or ``/output`` when the variable
+is unset). The output directory is created if needed and is
+otherwise left alone: in the sandbox it is a mount point, so it
+must never be removed or emptied.
 """
 
 import os
 import struct
 import sys
 
-# The gate: a whole PNG or JPEG, at most 1 MiB, exactly 1024x1024.
-GATE_MAX_BYTES = 1_048_576
-GATE_WIDTH = 1024
-GATE_HEIGHT = 1024
+# --- Gate contract ---------------------------------------------------
+# A whole PNG or JPEG image, no larger than 1 MiB, exactly square
+# at 1024x1024. Our committed artwork is a JPEG, so the checks
+# below speak JPEG.
+MAX_BYTES = 1_048_576
+WANTED_WIDTH = 1024
+WANTED_HEIGHT = 1024
 
-# Files involved: the artwork in the repo and the gate output name.
-SOURCE_NAME = "cat.jpg"
-OUTPUT_NAME = "entry.png"
+# --- File names ------------------------------------------------------
+# The picture as committed, and the name the gate expects out.
+ARTWORK_NAME = "cat.jpg"
+ENTRY_NAME = "entry.png"
+DEFAULT_OUTPUT_DIR = "/output"
 
-# JPEG markers we care about while walking the segment stream.
-MARKER_SOI = 0xD8  # start of image
-MARKER_EOI = 0xD9  # end of image
-MARKER_SOS = 0xDA  # start of scan: entropy data follows
-MARKERS_SOF = {0xC0, 0xC1, 0xC2}  # start of frame (baseline/ext/prog)
-MARKERS_STANDALONE = {0x01, *range(0xD0, 0xD8)}  # no length field
+# --- JPEG marker codes ----------------------------------------------
+# Every segment begins with 0xFF followed by one of these codes.
+SOI = 0xD8  # start of image: the first two bytes of the file
+EOI = 0xD9  # end of image: the last two bytes of the file
+SOS = 0xDA  # start of scan: compressed picture data follows
+SOF_CODES = (0xC0, 0xC1, 0xC2)  # start of frame, three flavours
+# Restart markers and the temporary marker carry no length field
+# and no payload; they are just the two marker bytes.
+LENGTHLESS_CODES = frozenset([0x01, *range(0xD0, 0xD8)])
 
 
-def repo_dir():
-    """Return the directory that holds this file and the artwork."""
+def script_dir():
+    """Return the folder containing this script and the artwork.
+
+    Resolving relative to ``__file__`` (rather than the current
+    working directory) means the entry works no matter where the
+    grader chooses to launch it from.
+    """
     return os.path.dirname(os.path.abspath(__file__))
 
 
-def source_path():
-    """Return the absolute path of the committed artwork file."""
-    return os.path.join(repo_dir(), SOURCE_NAME)
+def artwork_path():
+    """Return the absolute path of the committed picture."""
+    return os.path.join(script_dir(), ARTWORK_NAME)
 
 
-def output_dir():
-    """Return the gate output directory, honouring the env var."""
-    configured = os.environ.get("MAKEFUN_OUTPUT_DIR", "").strip()
-    return configured if configured else "/output"
+def gate_dir():
+    """Return where the entry image belongs.
 
-
-def output_path():
-    """Return the absolute path the entry image must be written to."""
-    return os.path.join(output_dir(), OUTPUT_NAME)
-
-
-def read_source(path):
-    """Read the artwork bytes, failing loudly if the file is gone."""
-    if not os.path.isfile(path):
-        raise SystemExit(f"missing artwork file: {path}")
-    with open(path, "rb") as handle:
-        return handle.read()
-
-
-def check_size(data):
-    """Enforce the gate's byte cap before anything is written."""
-    if len(data) == 0:
-        raise SystemExit("artwork file is empty")
-    if len(data) > GATE_MAX_BYTES:
-        raise SystemExit(
-            f"artwork is {len(data)} bytes, over the "
-            f"{GATE_MAX_BYTES}-byte gate cap"
-        )
-    return len(data)
-
-
-def iter_markers(data):
-    """Yield ``(marker, segment_start, segment_end)`` for each segment.
-
-    The walk stops at the start-of-scan marker because the entropy
-    coded data after it may contain byte pairs that merely look
-    like markers. The end-of-image marker is checked separately
-    against the final two bytes of the file.
+    ``MAKEFUN_OUTPUT_DIR`` wins when it is set to something
+    non-blank; otherwise the conventional ``/output`` is used.
     """
-    if len(data) < 4 or data[0] != 0xFF or data[1] != MARKER_SOI:
-        raise SystemExit("artwork does not start with a JPEG SOI marker")
-    pos = 2
-    while pos + 1 < len(data):
+    configured = os.environ.get("MAKEFUN_OUTPUT_DIR", "").strip()
+    if configured:
+        return configured
+    return DEFAULT_OUTPUT_DIR
+
+
+def gate_path():
+    """Return the full path of the file the gate will read."""
+    return os.path.join(gate_dir(), ENTRY_NAME)
+
+
+def load_artwork(path):
+    """Read the artwork bytes, or stop with a clear message.
+
+    A missing picture is a build error, not something to paper
+    over with a placeholder, so this fails loudly and early.
+    """
+    if not os.path.isfile(path):
+        raise SystemExit("artwork not found: " + path)
+    with open(path, "rb") as stream:
+        return stream.read()
+
+
+def check_byte_cap(data):
+    """Enforce the size cap and return the byte count.
+
+    Both an empty file and an over-cap file are rejected before
+    any output is produced.
+    """
+    size = len(data)
+    if size == 0:
+        raise SystemExit("artwork file is empty")
+    if size > MAX_BYTES:
+        raise SystemExit(
+            "artwork is %d bytes; gate cap is %d" % (size, MAX_BYTES)
+        )
+    return size
+
+
+def check_bookends(data):
+    """Enforce the JPEG start-of-image and end-of-image markers.
+
+    A complete JPEG begins ``FF D8`` and ends ``FF D9``. Checking
+    both ends catches truncated files that a header-only check
+    would happily wave through.
+    """
+    if len(data) < 4:
+        raise SystemExit("artwork is too short to be a JPEG")
+    if data[0] != 0xFF or data[1] != SOI:
+        raise SystemExit("artwork lacks the JPEG start-of-image marker")
+    if data[-2] != 0xFF or data[-1] != EOI:
+        raise SystemExit("artwork lacks the JPEG end-of-image marker")
+
+
+def walk_segments(data):
+    """Yield ``(code, start, end)`` for each JPEG header segment.
+
+    ``start`` is the offset of the 0xFF prefix and ``end`` is one
+    past the last payload byte. The walk stops when it reaches
+    the start-of-scan segment: everything after that is entropy
+    coded picture data, where 0xFF bytes occur naturally and must
+    not be mistaken for markers. Padding 0xFF bytes before a real
+    marker code are skipped, as the format allows.
+    """
+    pos = 2  # the SOI marker has already been verified
+    total = len(data)
+    while pos + 1 < total:
         if data[pos] != 0xFF:
-            raise SystemExit(f"expected marker prefix at byte {pos}")
-        marker = data[pos + 1]
-        # Skip any padding 0xFF bytes before the real marker code.
-        while marker == 0xFF and pos + 2 < len(data):
+            raise SystemExit("expected a marker at byte %d" % pos)
+        code = data[pos + 1]
+        while code == 0xFF and pos + 2 < total:
             pos += 1
-            marker = data[pos + 1]
-        if marker == MARKER_SOS:
-            yield marker, pos, len(data)
+            code = data[pos + 1]
+        if code == SOS:
+            yield code, pos, total
             return
-        if marker in MARKERS_STANDALONE or marker == MARKER_EOI:
-            yield marker, pos, pos + 2
+        if code in LENGTHLESS_CODES or code == EOI:
+            yield code, pos, pos + 2
             pos += 2
             continue
-        if pos + 4 > len(data):
+        if pos + 4 > total:
             raise SystemExit("truncated JPEG segment header")
-        (length,) = struct.unpack(">H", data[pos + 2 : pos + 4])
-        if length < 2 or pos + 2 + length > len(data):
-            raise SystemExit("JPEG segment length runs past end of file")
-        yield marker, pos, pos + 2 + length
+        (length,) = struct.unpack(">H", data[pos + 2:pos + 4])
+        if length < 2 or pos + 2 + length > total:
+            raise SystemExit("JPEG segment runs past end of file")
+        yield code, pos, pos + 2 + length
         pos += 2 + length
-    raise SystemExit("JPEG stream ended before the scan data")
+    raise SystemExit("JPEG ended before any scan data")
 
 
-def frame_dimensions(data):
-    """Return ``(width, height)`` from the start-of-frame segment."""
-    for marker, start, _end in iter_markers(data):
-        if marker in MARKERS_SOF:
-            # Payload: precision(1), height(2), width(2), components.
-            height, width = struct.unpack(">HH", data[start + 5 : start + 9])
+def frame_size(data):
+    """Return ``(width, height)`` declared by the frame header.
+
+    The start-of-frame payload is laid out as: sample precision
+    (1 byte), height (2 bytes, big-endian), width (2 bytes,
+    big-endian), then the component list. Only the dimensions
+    matter here.
+    """
+    for code, start, _end in walk_segments(data):
+        if code in SOF_CODES:
+            height, width = struct.unpack(
+                ">HH", data[start + 5:start + 9]
+            )
             return width, height
-    raise SystemExit("no start-of-frame segment found in artwork")
+    raise SystemExit("no start-of-frame segment in artwork")
 
 
-def check_frame(data):
-    """Enforce the gate's exact 1024x1024 frame size."""
-    width, height = frame_dimensions(data)
-    if (width, height) != (GATE_WIDTH, GATE_HEIGHT):
+def check_dimensions(data):
+    """Enforce the exact 1024x1024 frame and return the size."""
+    width, height = frame_size(data)
+    if width != WANTED_WIDTH or height != WANTED_HEIGHT:
         raise SystemExit(
-            f"artwork frame is {width}x{height}, "
-            f"gate wants {GATE_WIDTH}x{GATE_HEIGHT}"
+            "artwork frame is %dx%d; gate wants %dx%d"
+            % (width, height, WANTED_WIDTH, WANTED_HEIGHT)
         )
     return width, height
 
 
-def check_tail(data):
-    """Enforce that the file ends with the end-of-image marker."""
-    if len(data) < 2 or data[-2] != 0xFF or data[-1] != MARKER_EOI:
-        raise SystemExit("artwork does not end with a JPEG EOI marker")
-
-
 def validate(data):
-    """Run every gate check and return ``(size, width, height)``."""
-    size = check_size(data)
-    width, height = check_frame(data)
-    check_tail(data)
+    """Run every gate check; return ``(size, width, height)``.
+
+    Order matters only for the clarity of the error message:
+    size first, then the marker bookends, then the dimensions
+    read from inside the frame header.
+    """
+    size = check_byte_cap(data)
+    check_bookends(data)
+    width, height = check_dimensions(data)
     return size, width, height
 
 
-def write_output(data, path):
-    """Write the validated bytes to the gate output path unchanged.
+def emit(data, destination):
+    """Write the validated bytes to the gate path, unchanged.
 
-    The output directory is created when missing. It is a mount
-    point in the grading sandbox, so it is never removed, emptied,
-    or recreated; only the single entry file inside it is written.
+    The parent directory is created when missing. It is never
+    deleted, emptied, or recreated -- in the grading sandbox it
+    is a mount point, and only the single entry file inside it
+    is ours to write.
     """
-    directory = os.path.dirname(path)
-    if directory:
-        os.makedirs(directory, exist_ok=True)
-    with open(path, "wb") as handle:
-        handle.write(data)
-    return path
+    folder = os.path.dirname(destination)
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+    with open(destination, "wb") as stream:
+        stream.write(data)
+    return destination
 
 
-def describe(size, width, height, path):
-    """Build the one-line success message printed for the log."""
+def report(size, width, height, destination):
+    """Format the one-line summary printed after a good run."""
     return (
-        f"entry ready: wrote {path} "
-        f"({width}x{height} JPEG, {size} bytes, "
-        f"gate cap {GATE_MAX_BYTES})"
+        "entry ready: wrote %s (%dx%d JPEG, %d bytes, "
+        "gate cap %d)" % (destination, width, height, size, MAX_BYTES)
     )
 
 
 def main(argv=None):
-    """Validate the artwork and copy it to the gate output path."""
-    del argv  # the entry takes no arguments; the gate is fixed
-    data = read_source(source_path())
+    """Validate the committed artwork and emit it for the gate."""
+    del argv  # fixed gate, no arguments to honour
+    data = load_artwork(artwork_path())
     size, width, height = validate(data)
-    path = write_output(data, output_path())
-    written = os.path.getsize(path)
-    assert written == size, "output size differs from validated source"
-    assert (width, height) == (GATE_WIDTH, GATE_HEIGHT)
-    print(describe(size, width, height, path))
+    destination = emit(data, gate_path())
+    # The copy must be exact: same length as the validated source,
+    # identical bytes when read back, and still the dimensions
+    # the gate demands.
+    assert os.path.getsize(destination) == size
+    with open(destination, "rb") as stream:
+        assert stream.read() == data, "written entry differs from source"
+    assert (width, height) == (WANTED_WIDTH, WANTED_HEIGHT)
+    print(report(size, width, height, destination))
     return 0
 
 

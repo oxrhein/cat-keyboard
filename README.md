@@ -9,20 +9,22 @@ An entry for the make.fun bounty
 (competition page:
 https://make.fun/c/u-jackxyz72-deny-everything-the-cat-on-the-keyboard-ffa826e7)
 
-## The picture
+## The alibi
 
-A chubby orange tabby sits squarely on top of a computer keyboard,
-caught in the act. Its huge round eyes stare straight at the viewer
-with an innocent, denying expression and a tiny guilty open mouth.
+He was just warming it. That is the whole defence, and the picture
+is the evidence against it: a chubby orange tabby sits squarely on
+top of a computer keyboard, caught in the act, staring straight at
+the viewer with huge round innocent eyes and a tiny guilty mouth.
 
-One front paw is raised palm-out in a "wasn't me" gesture, while the
-other paw is still planted on the keys and its fluffy tail rests on
-the big red ENTER key. Behind the cat, the glowing monitor is filled
-line after line with the gibberish it just typed.
+One front paw is raised palm-out in a "wasn't me" gesture. The
+other paw never left the keys. His tail is resting on the big red
+ENTER key, and the monitor behind him glows line after line with
+the gibberish he just typed.
 
-The joke needs no caption, so there is none: no speech bubble, no
-text overlay, no panels. The only letters are the typed gibberish on
-the screen and the key caps under the cat.
+There is no caption, no speech bubble, and no text overlay — the
+denial lands faster without them. The only letters in the frame
+are the typed gibberish on the screen and the key caps underneath
+the cat, which is exactly the proof he is trying to deny.
 
 ## How it runs
 
@@ -30,17 +32,18 @@ the screen and the key caps under the cat.
 python3 main.py
 ```
 
-The finished artwork ships in this repository as `cat.jpg`, a
-1024x1024 JPEG under the 1 MiB gate cap. The program reads that
-file, validates it by walking its JPEG markers (start of image, end
-of image, and the start-of-frame header that holds the dimensions),
-and then copies the validated bytes unchanged to `entry.png`.
+The finished artwork ships in this repository as `cat.jpg`: a
+1024x1024 JPEG comfortably under the 1 MiB gate cap. The program
+reads that file, validates it with the Python standard library
+only — start-of-image and end-of-image markers, the frame header
+that declares the dimensions, and the size cap — then copies the
+validated bytes unchanged, byte for byte, to `entry.png`.
 
 The entry is written to `$MAKEFUN_OUTPUT_DIR/entry.png`, or to
-`/output/entry.png` when that variable is not set. The output folder
-is created if missing, but never deleted or emptied.
+`/output/entry.png` when that variable is not set. The output
+folder is created if missing, but never deleted or emptied.
 
-Only the Python standard library is used. There is no image library
-dependency and no PIL import, so the entry runs the same in the
-grading environment as it does here, and the bytes the judge sees
-are exactly the picture in this repository.
+No image library is imported and there is no PIL dependency, so
+the entry runs identically in the grading environment and on a
+laptop, and the bytes the judge sees are exactly the picture
+committed to this repository.
